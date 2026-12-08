@@ -4,25 +4,37 @@ date = "2018-05-19T18:35:14-04:00"
 
 +++
 
-There is nothing cooler than debugging a program using [`GDB`].  For real.  Inspecting memory addresses, disassembling the machine code into assembly, seeing how the stack frames are generated... what's not to like?
+- [Introduction](#introduction)
+- [Red Zone](#red-zone)
+- [Debugging with GDB](#debugging-with-gdb)
+- [Environment Variables on the Stack](#environment-variables-on-the-stack)
+- [x86 Primer](#x86-primer)
+
+## Introduction
+
+There is nothing cooler than debugging a program using [`gdb`].  For real.  Inspecting memory addresses, disassembling the machine code into assembly, seeing how the stack frames are generated... what's not to like?
 
 Knowing how a program works at the lowest levels is invaluable and will make you a better programmer.  It has greatly improved my understanding of C and systems programming, and understanding how memory works and is laid out opens the door to understanding how hacking truly works.  It is an art, and I'm in awe at the cleverness of hackers and their ingenuity.  Hackers are rightfully to be held in high-esteem!
 
-This is a long post, and at the end of it you will be comfortable using `GDB` to inspect raw memory.  You'll also learn how a stack frame is generated.  Let's get started.
+This is a long post, and at the end of it you will be comfortable using `gdb` to inspect raw memory.  You'll also learn how a stack frame is generated.  Let's get started.
 
-> ### Important!  Read this!  Now!
->
-> Note that the x86 64-bit architecture mandates an area known as the [red zone] for leaf functions (functions that don't call another function).  One of the advantages of this is that the stack pointer doesn't need to be modified in the function prologue and epilogue (you can verify this by inspecting both the frame pointer and the stack pointer in the callee and verifying that they both point to the same address).
->
-> Since the stack frame inspected in this post is indeed a leaf function, the stack frame won't be adjusted and all offsets are from the base pointer.  This default behavior [can be changed] by using the `-mno-red-zone` flag when compiling, however.
->
-> Chances are that the stack frame will be constructed differently depending on your architecture, so always refer to its ABI.
+## Red Zone
 
-I'm going to work with a very basic and contrived example just to keep things simple.  The objective is to be able to clearly see how the compiler constructs the stack frame, and how you can use the `rbp` (base pointer) CPU register to find the values of the variables using offsets.
+Note that the x86 64-bit architecture mandates an area known as the [red zone] for leaf functions (functions that don't call another function).  One of the advantages of this is that the stack pointer doesn't need to be modified in the function prologue and epilogue (you can verify this by inspecting both the frame pointer and the stack pointer in the callee and verifying that they both point to the same address).
 
-> Registers, if you recall, are data storage locations directly on the CPU, and can be thought of as variables.  Their size or width determines the system's architecture, i.e., a 64-bit CPU will have 64 bit registers.
+Since the stack frame inspected in this post is indeed a leaf function, the stack frame won't be adjusted and all offsets are from the base pointer.  This default behavior [can be changed] by using the `-mno-red-zone` flag when compiling, however.
 
-Here is the code:
+Chances are that the stack frame will be constructed differently depending on your architecture, so always refer to its ABI.
+
+m going to work with a very basic and contrived example just to keep things simple.  The objective is to be able to clearly see how the compiler constructs the stack frame, and how you can use the `rbp` (base pointer) CPU register to find the values of the variables using offsets.
+
+Registers, if you recall, are data storage locations directly on the CPU, and can be thought of as variables.  Their size or width determines the system's architecture, i.e., a 64-bit CPU will have 64 bit registers.
+
+The **`r`** prefix of `rbp` indicates the field of the register is 8 bytes.  `ebp` would indicate a four byte width.
+
+## Debugging with GDB
+
+Here is the toy code we'll be using for the first part of this fine article:
 
 ```c
 int foo(int a, int b, char c, char d) {
@@ -51,18 +63,17 @@ $ gcc -ggdb3 stack_example.c -o stack_example
 Alternatively, you could do:
 
 ```bash
-$ CFLAGS="-ggdb3" make stack_example
+$ CC=gcc CFLAGS="-ggdb3" make stack_example
+gcc -ggdb3    stack_example.c   -o stack_example
 ```
 
-which runs:
+The `-ggdb3` switch provides the most debugging information possible.  The switch is an aggregation of `-ggdb`, which builds for `gdb` using the most expressive format available ([DWARF], [stabs], or falls back to native format if neither is supported), and `-g3`, which is the fourth and highest level of debugging information (zero-based).
 
-```bash
-cc -ggdb3 stack_example.c -o stack_example
-```
-
-Note that `cc` is symlinked to `gcc`.
-
-> The `-ggdb3` switch provides the most debugging information possible.  The switch is an aggregation of `-ggdb`, which builds for `GDB` using the most expressive format available ([DWARF], [stabs], or falls back to native format if neither is supported), and `-g3`, which is the fourth and highest level of debugging information (zero-based).
+> Note that `cc` is symlinked to `gcc` on my system (Debian trixie).
+> ```bash
+> $ readlink -f $(which cc)
+> /usr/bin/x86_64-linux-gnu-gcc-12
+> ```
 
 Here is the stack in relation to the other memory segments:
 
@@ -98,7 +109,7 @@ Here is the stack in relation to the other memory segments:
   High addresses ----------------------------------
 ```
 
-Then, launch `GDB` with the produced executable (use `-q` for quiet output if it prints the welcome banner):
+Then, launch `gdb` with the produced executable (use `-q` for quiet output if it prints the welcome banner):
 
 ```bash
 $ gdb stack_example
@@ -106,10 +117,10 @@ Reading symbols from stack_example...done.
 (gdb)
 ```
 
-You can view the code by using the `list` or `l` command:
+You can view the code by using the `list` or `l` command (`list 1` begins listing at the beginning of the file):
 
-```gdb
-(gdb) l
+```c
+(gdb) list 1
 1       int foo(int a, int b, char c, char d) {
 2           int eleet;
 3           char buf[10];
@@ -129,49 +140,80 @@ You can view the code by using the `list` or `l` command:
 (gdb)
 ```
 
+Or, a range:
+
+```c
+(gdb) l 1,15
+1       int foo(int a, int b, char c, char d) {
+2           int eleet;
+3           char buf[10];
+4
+5           eleet = 31337;
+6           buf[0] = 'C';
+7           buf[1] = 'A';
+8           buf[2] = 'T';
+9
+10          return 0;
+11      }
+12
+13      int main(void) {
+14          foo(1, 2, 'a', 'b');
+15      }
+```
+
 Let's get started by seeing the disassembly of the `main` function:
 
-```gdb
+```c
 (gdb) disass main
 Dump of assembler code for function main:
-   0x0000555555554688 <+0>:     push   rbp		(1) Function prologue.
-   0x0000555555554689 <+1>:     mov    rbp,rsp
+   0x0000555555554688 <+0>:     push   rbp		    (1) Function prologue.
+   0x0000555555554689 <+1>:     mov    rbp,rsp      (1)
    0x000055555555468c <+4>:     mov    ecx,0x62		(2) b
    0x0000555555554691 <+9>:     mov    edx,0x61		(2) a
    0x0000555555554696 <+14>:    mov    esi,0x2		(2) 2
    0x000055555555469b <+19>:    mov    edi,0x1		(2) 1
    0x00005555555546a0 <+24>:    call   0x660 <foo>	(3) Calls foo().
-   0x00005555555546a5 <+29>:    mov    eax,0x0		(3) Pushes return value into `eax` register.
-   0x00005555555546aa <+34>:    pop    rbp		(4) Function epilogue.
+   0x00005555555546a5 <+29>:    mov    eax,0x0		(3) Pushes return value into the eax register.
+   0x00005555555546aa <+34>:    pop    rbp		    (4) Function epilogue.
    0x00005555555546ab <+35>:    ret
 End of assembler dump.
 (gdb)
 ```
 
-> The GNU assembler is using Intel syntax here rather than the default AT&T.  Instead of setting the syntax every time I run `GDB`, I put the directive in my [.gdbinit] file.
+The GNU assembler is using Intel syntax here rather than the default AT&T.  Instead of setting the syntax every time I run `gdb`, I put the directive in my [.gdbinit] file.
+
+> You can show the assembly in a permanent window by issuing the command **`layout asm`**.  To remove the window, use **`tui disable`**.
+>
+> Newer versions of `gdb` support custom layouts where you can have more than one split window at once.  The following command shows `src`, `asm` and `regs` at the same time:
+>
+> ```gdb
+> tui new-layout all {-horizontal src 1 asm 1} 2 regs 1 status 0 cmd 1
+> tui layout all
+> ```
 
 We can see several things of interest here:
 
 1. The [function prologue] pushes the current base pointer onto the stack (known as the [frame pointer] in the new stack frame) so that later it can be restored and assigns the value of the stack pointer (top of stack) to be the new base pointer.  This allows for a new stack frame to be created on top of the old one.
-2. The compiler is moving the function arguments into general purpose registers (this will be architecture-dependent, consult the ABI!).
-3. The call to the `foo` function.  This will push the memory address of the next instruction onto the newly-generated stack frame as the return address to allow the compiler to unwind the stack back to the current one.  Here, the address is `0x00005555555546a5`.
+2. The compiler is moving the function arguments into general purpose registers (this will be architecture-dependent, consult the ABI!) that are accessible by the callee `foo`.
+3. The call to the `foo` function.  This will push the memory address of the next instruction onto the newly-generated stack frame as the return address to allow the compiler to unwind the stack back to the current one.  Here, the address is `0x00005555555546a5`.  Also, the return value is pushed into the `eax` register which is accessible by the caller.
 4. The [function epilogue] restores the current stack frame by popping the old frame off of the stack and freeing its memory that was allocated in the prologue.
 
 Let's set a couple of breakpoints (`b` or `break`) and start inspecting the program.  The first will be set in the `main` function before the call to `foo`, and the second will be set in `foo` directly after the function prologue.
 
 ```gdb
-(gdb) b 12
-Breakpoint 1 at 0x68c: file stack_example.c, line 12.
+(gdb) b main
+Breakpoint 1 at 0x68c: file stack_example.c, line 14.
 (gdb) b foo
 Breakpoint 2 at 0x672: file stack_example.c, line 5.
 (gdb)
 ```
+
 To view all the breakpoints (`info break` or just `i b`):
 
 ```gdb
 (gdb) i b
 Num     Type           Disp Enb Address            What
-1       breakpoint     keep y   0x000055555555468c in main at stack_example.c:12
+1       breakpoint     keep y   0x000055555555468c in main at stack_example.c:14
 2       breakpoint     keep y   0x0000555555554672 in foo at stack_example.c:5
 (gdb)
 ```
@@ -182,8 +224,8 @@ Now we can run the program by typing `run` or `r` at the prompt:
 (gdb) r
 Starting program: /home/btoll/sandbox/c/hacking_the_art_of_exploitation/stack_example
 
-Breakpoint 1, main () at stack_example.c:12
-12          foo(1, 2, 'a', 'b');
+Breakpoint 1, main () at stack_example.c:14
+14          foo(1, 2, 'a', 'b');
 (gdb)
 ```
 
@@ -216,11 +258,11 @@ And then execute the next four instructions so that the instruction pointer is r
 Let's inspect the values of the four CPU registers where the compiler moved `foo`'s function parameters:
 
 ```gdb
-(gdb) i r ecx edx esi edi
-ecx            0x62     98
-edx            0x61     97
-esi            0x2      2
+(gdb) i r edi esi edx ecx
 edi            0x1      1
+esi            0x2      2
+edx            0x61     97
+ecx            0x62     98
 (gdb)
 ```
 
@@ -237,7 +279,7 @@ Breakpoint 2, foo (a=1, b=2, c=97 'a', d=98 'b') at stack_example.c:5
 (gdb)
 ```
 
-Now that we're in the `foo` function, we can start looking at its stack frame.  Let's print out the top of the stack down into the `main` stack frame:
+Now that we're in the `foo` function, we can start looking at its stack frame.  Let's print out the top of the stack down to the `main` stack frame:
 
 ```gdb
 (gdb) x/16xw $rbp-32
@@ -272,7 +314,7 @@ You can also examine them by name (note the use of the  `address-of` operator):
 (gdb)
 ```
 
-> You can use tab completion in `GDB` for known symbols.
+> You can use tab completion in `gdb` for known symbols.
 
 You can also see the same memory addresses pointing to the contents of `a` and `d` by getting their offsets from the base pointer register (again, see below for an explanation of why):
 
@@ -299,7 +341,7 @@ Moving past the function arguments, we can see 32 bytes that the compiler has al
 
 If at first you don't see them in the dump from above, that's because they are in little endian byte order, which is how values are stored in x86 architecture.  More on [endianness] later.
 
-Let's pause for a moment to understand a very important and fundamental aspect about the stack.  As the ascii art shows above, the stack grows up as it increases towards the lower memory address.  So, to access any of the stack's variables, we must *subtract* from the current base pointer to access the memory.  Although this is counter-intuitive, it's imperative to understand this in order to find anything that you're interested in on the stack.
+Let's pause for a moment to understand a very important and fundamental aspect about the stack.  As the ascii art shows above, the stack grows up as it increases towards the lower memory addresses.  So, to access any of the stack's variables, we must *subtract* from the current base pointer to access the memory.  Although this is counter-intuitive, it's imperative to understand this in order to find anything that you're interested in on the stack.
 
 Now, how did I know the exact byte offsets with which to subtract from `rbp` in some of the preceding examples?  By disassembling the `foo` function!  Check out the offsets from the `rbp` register in the assembly code:
 
@@ -365,11 +407,28 @@ To view the stack frames (`backtrace` or `bt`):
 
 You can also jump to different frames, but that is beyond the scope of this post.  See `help` for a list of everything you can do.
 
-Back to the assembly code.  Beginning with the first move assignment (`mov    DWORD PTR [rbp-0x14],edi`), we see the compiler building the current stack frame by moving the values of the registers into memory offset from the current base pointer.  Again, since the memory grows upward toward the heap and the other memory segments, the offsets are subtracted from the `rbp` register.  The `DWORD PTR` designation is like a formatter that is instructing the compiler that the memory will point to a 32-bit value (recall that a `word` is four bytes).
+> You can show the assembly in a permanent window by issuing the command **`layout asm`**.  To remove the window, use **`tui disable`**.
+>
+> Newer versions of `gdb` support custom layouts where you can have more than one split window at once.  The following command shows `src`, `asm` and `regs` at the same time:
+>
+> ```gdb
+> tui new-layout all {-horizontal src 1 asm 1} 2 regs 1 status 0 cmd 1
+> tui layout all
+> ```
 
-But wait, what are the `dl` and `al` registers?  We're seeing them for the first time.  They are 8-bit registers that the compiler used to hold the 8-bit `char` values, `a` and `b`.  The `BYTE PTR` designation simply tells the compiler that the value being written to the memory address at `rbp-0x1c` is an 8-bit value.
+Back to the assembly code.  Beginning with the first move assignment (`mov    DWORD PTR [rbp-0x14],edi`), we see the compiler building the current stack frame by moving the values of the registers into memory offset from the current base pointer (these are the registers whose values were set prior to calling the `foo` function).  Again, since the memory grows upward toward the heap and the other memory segments, the offsets are subtracted from the `rbp` register.  The `DWORD PTR` designation is like a formatter that is instructing the compiler that the memory will point to a 32-bit value (recall that a `word` is four bytes).
 
-The first memory assignment will be the value of the `a` variable.  Since the value is in hex, we do a conversion and come up with the number 20 in base-10, which is the number of bytes that the `a` function variable is from the base pointer.  To see the rest of the arguments, keep adding 4 to the offset.  This makes sense, since `int`s are 32 bits, and it seems that the 8-bit `char`s have been padded.
+But wait, what are the `dl` and `al` registers?  We're seeing them for the first time.  They are the lower 8-bit registers that the compiler used to hold the 8-bit `char` values, `a` and `b`.  The `BYTE PTR` designation simply tells the compiler that the value being written to the memory address at `rbp-0x1c` is an 8-bit value.
+
+> Here are the different widths of the `rdx` family of registers:
+>
+> - `rdx` = 64 bits
+> - `edx` = low 32 bits (writing to `edx` clears the high bits -- the 32 bits -- of `rdx`)
+> - `dx` = low 16 bits
+> - `dl` = low 8 bits
+> - `dh` = bits 8 - 15 (the high byte of `dx`)
+
+The first memory assignment will be the value of the `a` variable.  Since the value is in hex, we do a conversion and come up with the number 20 in base-10, which is the number of bytes that the `a` function variable is from the base pointer.  To see the rest of the arguments, keep adding 4 to the offset.  This makes sense, since `int`s are 32 bits, and it looks that the 8-bit `char`s have been padded.
 
 We can tell where the debugger halted in the function by the arrow in the first column.  It's currently sitting at line 5 in the `foo` function, and it's about to assign the value of 31337 to the `eleet` variable.  If we inspect the memory that the variable is currently pointing to, we see it's just random noise:
 
@@ -398,7 +457,7 @@ $ echo "ibase=16; 7A69" | bc
 31337
 ```
 
-Next we see the character array that's being assigned in the function.  Let's step ahead three instructions so those assignments are executed and then look at the memory:
+Next let's look at the character array that's being assigned in the function.  Step ahead three instructions so those assignments are executed and then look at the memory:
 
 ```gdb
 (gdb) nexti 3
@@ -413,7 +472,7 @@ Next we see the character array that's being assigned in the function.  Let's st
 
 Now we can finally see the full stack frame.  `foo`'s function params are at the top of the stack as noted prior, but now we can see all of the [automatic variables] in the space allocated by the compiler between the function params and the frame pointer.  Let's have a closer look.
 
-Again, the arguments passed to the `foo` function start at location `0x7fffffffe0a0`.  However, now we can see the partially-filled `char` buffer at `0x7fffffffe0b0`.  However, if we examine the first byte of that word, we can see that the value isn't part of the `buf` buffer:
+Again, the arguments passed to the `foo` function start at location `0x7fffffffe0a0`.  However, now we can see the partially-filled `char` buffer at `0x7fffffffe0b0`.  However, if we examine the first byte of that word, we can see that the value isn't part of the `buf` buffer (i.e., we're expecting the hex values for 'C', 'A', or 'T'):
 
 ```gdb
 (gdb) x/xb 0x7fffffffe0b0                                                                      │
@@ -431,7 +490,7 @@ Indeed, if we look even closer, we see that the bytes that make up the contents 
 (gdb)
 ```
 
-The answer, of course, is that `GDB` is printing out the bytes in little endian order.  We'll have to list them as individual bytes to see them in the correct order:
+The answer, of course, is that `gdb` is printing out the bytes in little endian order.  We'll have to list them as individual bytes to see them in the correct order:
 
 ```gdb
 (gdb) x/16xb 0x7fffffffe0b0
@@ -449,9 +508,9 @@ Now that's what we would expect to see.  Also notice that the buffer starts two 
 (gdb)
 ```
 
----
+## Environment Variables on the Stack
 
-I'm going to finish this post by talking about environment variables.  All environment variables are accessible on the bottom of the stack at high memory addresses.  You can see this yourself by changing the above simple program to accept a command-line argument that will allow you to access its memory address in `GDB`.
+I'm going to finish this post by talking about environment variables.  All environment variables are accessible on the bottom of the stack at high memory addresses.  You can see this yourself by changing the above simple program to accept a command-line argument that will allow you to access its memory address in `gdb`.
 
 Start by altering the code:
 
@@ -478,14 +537,18 @@ int main(int argc, char **argv) {
 
 When compiled, the program now expects the name of an environment variable as its sole argument.  Since there is no error checking, it will segfault if none is provided.
 
-Now, set a variable just for this shell session: `export TESTVAR=foo`.
-
-Ok, start gdb as usual, and we'll pass any command-line arguments it needs when we invoke its `run` command.  Before we do though, we'll need to set a breakpoint on line 15 after the `getenv` function has been executed and directly before the call to `foo`:
+Now, set a variable just for this shell session:
 
 ```bash
-~/sandbox/c/hacking_the_art_of_exploitation:$ gdb stack_example
+$ export TESTVAR=foo
+```
+
+Ok, start `gdb` as usual, and we'll pass any command-line arguments it needs when we invoke its `run` command.  Before we do though, we'll need to set a breakpoint on line 17 after the `getenv` function has been executed and directly before the call to `foo`:
+
+```bash
+$ gdb stack_example
 Reading symbols from stack_example...done.
-(gdb) l
+(gdb) l 1,18
 1       #include <stdlib.h>
 2
 3       int foo(int a, int b, char c, char d) {
@@ -496,22 +559,21 @@ Reading symbols from stack_example...done.
 8           buf[0] = 'C';
 9           buf[1] = 'A';
 10          buf[2] = 'T';
-11          return 0;
-(gdb)
-12      }
-13
-14      int main(int argc, char **argv) {
-15          char *e = getenv(argv[1]);
-16          foo(1, 2, 'a', 'b');
-17      }
-18
-(gdb) b 14
-Breakpoint 1 at 0x6fe: file stack_example_env_var_test.c, line 15.
+11
+12          return 0;
+13      }
+14
+15      int main(int argc, char **argv) {
+16          char *e = getenv(argv[1]);
+17          foo(1, 2, 'a', 'b');
+18      }
+(gdb) b 17
+Breakpoint 1 at 0x6fe: file stack_example_env_var_test.c, line 17.
 (gdb) r TESTVAR
 Starting program: /home/btoll/sandbox/c/hacking_the_art_of_exploitation/stack_example TESTVAR
 
-Breakpoint 1, main (argc=2, argv=0x7fffffffe1a8) at stack_example_env_var_test.c:15
-15          foo(1, 2, 'a', 'b');
+Breakpoint 1, main (argc=2, argv=0x7fffffffe1a8) at stack_example_env_var_test.c:17
+17          foo(1, 2, 'a', 'b');
 (gdb) x/s e
 0x7fffffffedf0: "foo"
 (gdb)
@@ -556,32 +618,35 @@ To make sure that we definitely hit the correct memory address, we'll start prin
 
 And there it is.  There are quicker ways to determine the address, but I find it's instructive to learn this way since it incorporates many of the things discussed in this post.  And in a future post, I'll show how it's possible to exploit a program by injecting shellcode into an enviroment variable and getting the program to run it.
 
-> ### A quick x86 architecture primer:
-> ```config
-> General purpose registers:
->       eax, ecx, edx
->
-> Special purpose registers:
->       rbp = base pointer
->       rsp = stack pointer
->       rip = next instruction pointer
->
-> Command:
->       i = info
->       x = examine
->
-> Format:
->       x = hexadecimal
->       o = octal
->       u = unsigned base-10
->       t = binary
->
-> Size:
->       b = byte, one byte, 8 bits
->       h = halfword, two bytes, 16 bits
->       w = word, four bytes, 32 bits
->       g = giant, eight bytes, 64 bits
-> ```
+## x86 Primer
+
+A quick x86 architecture primer:
+
+```config
+General purpose registers:
+      eax, ecx, edx
+
+Special purpose registers:
+      rbp = base pointer
+      rsp = stack pointer
+      rip = next instruction pointer
+
+Command:
+      i = info
+      x = examine
+
+Format:
+      x = hexadecimal
+      o = octal
+      u = unsigned base-10
+      t = binary
+
+Size:
+      b = byte, one byte, 8 bits
+      h = halfword, two bytes, 16 bits
+      w = word, four bytes, 32 bits
+      g = giant, eight bytes, 64 bits
+```
 
 It's easy to generate the assembly code from the C code by calling `gcc` with the appropriate flags:
 
@@ -589,15 +654,16 @@ It's easy to generate the assembly code from the C code by calling `gcc` with th
 $ gcc -masm=intel -S stack_example.c -o stack_example.s
 ```
 
-Incidentally, do yourself a favor and pick up a copy of one of my all-time favorite books that discusses this topic and others at length, [Hacking: the Art of Exploitation].  And don't buy it from Amazon, if you're reading this you can afford to pay the difference.
+Incidentally, do yourself a favor and pick up a copy of one of my all-time favorite books that discusses this topic and others at length, [Hacking: the Art of Exploitation].  And don't buy it from Amazon, if you're reading this you can probably afford to pay the difference.
 
 [Fuck] [Jeff] [Bezos].
 
 ## References
 
 - [Online GDB](https://www.onlinegdb.com/)
+- [x86-64 Playground](https://x64.halb.it/)
 
-[`GDB`]: https://www.gnu.org/software/gdb/
+[`gdb`]: https://www.gnu.org/software/gdb/
 [red zone]: https://en.wikipedia.org/wiki/Red_zone_(computing)
 [can be changed]: https://gcc.gnu.org/onlinedocs/gcc-3.3.6/gcc/i386-and-x86_002d64-Options.html#index-no_002dred_002dzone-998
 [with debugging support]: https://gcc.gnu.org/onlinedocs/gcc/Debugging-Options.html
