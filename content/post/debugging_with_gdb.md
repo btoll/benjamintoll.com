@@ -9,6 +9,7 @@ date = "2018-05-19T18:35:14-04:00"
 - [Debugging with GDB](#debugging-with-gdb)
 - [Environment Variables on the Stack](#environment-variables-on-the-stack)
 - [x86 Primer](#x86-primer)
+- [References](#references)
 
 ## Introduction
 
