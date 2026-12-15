@@ -14,7 +14,7 @@ Because this syscall returns a file descriptor, it is inherited by any child pro
 
 > Anonymous memory refers to a memory mapping with no file or device backing it.  The stack and the heap in an application process are also allocations of anonymous memory.
 >
-> ['malloc'] also returns anonymous memory as its memory backing.  It's as if it had returned a file descriptor instead of a pointer.
+> [`malloc`] also returns anonymous memory as its memory backing, bu in its case the kernel returns a pointer instead of a file descriptor.
 
 ---
 
@@ -36,7 +36,7 @@ Because this syscall returns a file descriptor, it is inherited by any child pro
 
 ## Common Cases
 
-According to the man page, there were two motivations for creating the `memfd_create` system call.
+According to the man page, there were two motivations for creating the [`memfd_create`] system call.
 
 1. As an alternative to creating a [`tmpfs`] filesystem, mounting it, creating and opening a file and then tearing it all down.  In addition, the [`fnctl`] system call exposes many APIs that the anonymous file and its associated file descriptor can use to seal the file (the anonymous memory, in this case).
 
@@ -58,7 +58,7 @@ According to the man page, there were two motivations for creating the `memfd_cr
 
     > Note that I intentionally did not make the mount point persistent by adding it to `/etc/fstab`.
 
-2. As an alternative to creating files in `/tmp` and creating a file using an existing syscall like [`open`] with the `O_TMPFILE` flag without the intention of then linking it into the filesystem.
+2. As an alternative to both 1) creating files in `/tmp` and 2) creating a file using an existing syscall like [`open`] with the `O_TMPFILE` flag (this signals the intention of **not** linking it into the filesystem).
 
     See the [`O_TMPFILE` example](#o_tmpfile).
 
@@ -80,9 +80,11 @@ File sealing was one of the design goals by the creator of `memfd_create`, David
 
 One of the problems of shared memory is that of trust.  What does that mean?  Well, the process that creates it must rely on its untrusted peers not to change the shared memory in any way, either by writing to it or truncating it (shrinking or expanding).  That's a big ask and can lead to [time-of-check to time-of-use] race conditions and [`SIGBUS`] errors, respectively.  Otherwise, not willing to settle for blind trust, the process must take programmatic measures to ensure that its shared memory is protected.
 
-Either method isn't great, and one can quickly see the huge benefits of the added file sealing feature functionality.
+Here is where the file sealing feature functionality really shines, as the functionaliy is easy to implement, thus enabling the memory file to have its state protected.  In other words, once the anonymous file is sealed, nothing else can write to it.
 
-We can get access to the file sealing APIs that can be used to manipulate file descriptors using the [`fcntl`] sycall.  In the example below, we're changing the behavior of the `memfd_create` syscall by allowing file sealing on the anonymous.  I'll annotate the program with notes below it.
+> Note that file sealing and creating an anonymous file are two separate actions, and anonymous files do not need to be sealed.  It is nice, however, to seal the anonymous file(s) when working with programs that do not trust one another but are communicating using shared memory.
+
+We can get access to the file sealing APIs that can be used to manipulate file descriptors using the [`fcntl`] sycall.  In the example below, we're changing the behavior of the `memfd_create` syscall by allowing file sealing on the anonymous file.  I'll annotate the program with notes below it.
 
 ```c
 #define _GNU_SOURCE
@@ -147,11 +149,11 @@ Notes:
 
 1. Linking to the `fcntl` headers gives the program access to the APIs that manipulate file descriptors.
 1. Since file sealing is disabled by default, it's necessary to add the `MFD_ALLOW_SEALING` flag to change the behavior of `memfd_create` to allow file sealing operations on the anonymous file.
-1. After setting the size with the [`ftruncate`] call, the file is prevented from any further action to try and alter its size.
+1. After setting the size with the [`ftruncate`] call, the file is then protected from any action to try and alter its size.
 1. The file is sealed from any more writes.
-1. The file has been sealed and so this subsequent write operation will fail with `EPERM` (operation not permitted).
+1. The file has been sealed and so this subsequent [`write`] operation will fail with `EPERM` (operation not permitted).
 
-There are other operations such as `F_GET_SEALS` that are not in the above example, so check out the man page for complete details.
+There are other operations such as `F_GET_SEALS` that are not in the above example, so check out the [`fcntl`] man page for complete details.
 
 ## Examples
 
@@ -223,18 +225,28 @@ In the second terminal:
 $ ps -C memfd_create
     PID TTY          TIME CMD
  165943 pts/2    00:00:00 memfd_create
-kilgore-trout ~~> ~:
 $ ls -l /proc/165943/fd
 total 0
 lrwx------ 1 btoll btoll 64 Aug 25 02:04 0 -> /dev/pts/2
 lrwx------ 1 btoll btoll 64 Aug 25 02:04 1 -> /dev/pts/2
 lrwx------ 1 btoll btoll 64 Aug 25 02:04 2 -> /dev/pts/2
-lrwx------ 1 btoll btoll 64 Aug 25 02:04 3 -> '/memfd:kilgore (deleted)'
+lrwx------ 1 btoll btoll 64 Aug 25 02:04 3 -> '/memfd:kilgore (deleted)'*
 ```
 
-Note the name `kilgore` that is displayed when listing the processes file descriptors.
+Or, just:
 
-Here's another example of the same program that uses pointers to write to an area in virtual memory mapped by [`mmap`] instead of using system calls.  This version should be faster because writing there are no privilege context switches.
+```bash
+$ ls -l /proc/$(pidof -s memfd_create)/fd
+total 0
+lrwx------ 1 btoll btoll 64 Aug 25 02:05 0 -> /dev/pts/2
+lrwx------ 1 btoll btoll 64 Aug 25 02:05 1 -> /dev/pts/2
+lrwx------ 1 btoll btoll 64 Aug 25 02:05 2 -> /dev/pts/2
+lrwx------ 1 btoll btoll 64 Aug 25 02:05 3 -> '/memfd:kilgore (deleted)'*
+```
+
+Note the anonymous file name `kilgore` that is displayed when listing the processes file descriptors.
+
+Here's another example of the same program that uses pointers to write to an area in virtual memory mapped by [`mmap`] instead of using system calls (i.e., the [`write`] syscall).  This version should be faster because writing there are no privilege context switches.
 
 ```c
 #define _GNU_SOURCE
@@ -293,17 +305,27 @@ total 0
 lrwx------ 1 btoll btoll 64 Aug 27 02:50 0 -> /dev/pts/2
 lrwx------ 1 btoll btoll 64 Aug 27 02:50 1 -> /dev/pts/2
 lrwx------ 1 btoll btoll 64 Aug 27 02:50 2 -> /dev/pts/2
-lrwx------ 1 btoll btoll 64 Aug 27 02:50 3 -> '/memfd:kilgore trout (deleted)'
+lrwx------ 1 btoll btoll 64 Aug 27 02:50 3 -> '/memfd:kilgore trout (deleted)'*
 ```
 
-Here we see its name is `kilgore trout`.
+Or:
+
+```bash
+$ ls -l /proc/$(pidof memfd_create_map)/fd
+total 0
+lrwx------ 1 btoll btoll 64 Aug 27 02:50 0 -> /dev/pts/2
+lrwx------ 1 btoll btoll 64 Aug 27 02:50 1 -> /dev/pts/2
+lrwx------ 1 btoll btoll 64 Aug 27 02:50 2 -> /dev/pts/2
+lrwx------ 1 btoll btoll 64 Aug 27 02:50 3 -> '/memfd:kilgore trout (deleted)'*
+```
+
+This time its name is `kilgore trout`.
 
 ### Similar Functionality to `memfd_create`
 
-There have long existed other ways to create temporary files (re, **not** anonymous files), of course, and here are two of them.
+There have long existed other ways to create temporary files (re: **not** anonymous files), of course, and here are two of them.
 
 #### tmpfile
-
 
 `tmpfile.c`
 
@@ -326,9 +348,9 @@ int main(void) {
 
 ```
 
-In the first terminal, we compile the program, list the contents of the `/tmp` directory, run the program and list `/tmp` again.  The [`tmpfile`] function does create a file on disk, however it deletes it automatically when it is closed or the program terminates.
+In the first terminal below, we compile the program, list the contents of the `/tmp` directory, run the program and list `/tmp` again.  The [`tmpfile`] function does create a file on disk, however it deletes it automatically when it is closed or the program terminates.
 
-Technically, it really isn't a synonym in the sense that it doesn't create an anonymous file behind the scenes, but in practice it is similar because the kernel takes care of removing it from the permanent backing storage itself without needing the developer to.
+> Technically, it really isn't a synonym in the sense that it doesn't create an anonymous file behind the scenes, but in practice it is similar because the kernel takes care of removing it from the permanent backing storage itself without needing the developer to.
 
 ```bash
 $ gcc -o tmpfile tmpfile.c
@@ -386,14 +408,14 @@ int main(void) {
 
 ```
 
-This [`open`] flag is similar to `tmpfile` in that it creates a temporary file and is automatically closed when the last file descriptor is closed.
+This [`open`] syscall is similar to [`tmpfile`] in that it creates a temporary file and is automatically closed when the last file descriptor is closed.
 
-According to its man page, its an improvement over `tmpfile`.  From the man page, here are the two main use cases to pass `open` the `O_TMPFILE` flag:
+According to its man page, it's an improvement over `tmpfile`.  From the man page, here are the two main use cases to pass `open` the `O_TMPFILE` flag:
 
 > Another way to say this would be that it doesn't create an anonymous file and then [`link`] it into the filesystem.
 > - Improved tmpfile(3) functionality: race-free creation of temporary files that (1) are automatically deleted when closed; (2) can never be reached via any pathname; (3) are not subject to symlink attacks; and (4) do not require the caller to devise unique names.
 >
-> - Creating a file that is initially invisible, which is then populated with data and adjusted to have appropriate filesystem attributes (fchown(2), fchmod(2), fsetxattr(2), etc.)  before being atomically linked into the filesystem in a fully formed state (using linkat(2) as described above).
+> - Creating a file that is initially invisible, which is then populated with data and adjusted to have appropriate filesystem attributes (fchown(2), fchmod(2), fsetxattr(2), etc.)  before being atomically linked into the filesystem in a fully formed state (using [`linkat`] as described above).
 >
 
 ```bash
@@ -454,9 +476,9 @@ int main(int argc, char* argv[])
 Hello!
 ```
 
-That's pretty nifty.  It's compiling and writing the binary to the `stdout` file descriptor and streaming it to `elfexec`, which doesn't leave anything on the filesystem and saved to a block device.
+That's pretty nifty.  It's compiling and writing the binary to the `stdout` file descriptor and streaming it to `elfexec`, which doesn't leave anything on the filesystem or saved to a block device.
 
-Let's have that block and then look at its file descriptors:
+Let's run that again with a call to [`sleep`] so it blocks, giving us time to look at its file descriptors:
 
 
 ```bash
@@ -534,7 +556,7 @@ lrwx------ 1 btoll btoll 64 Aug 24 01:27 2 -> /dev/pts/2
 lrwx------ 1 btoll btoll 64 Aug 24 01:27 3 -> /tmp/tempfile-PWrBDc
 ```
 
-Note that the only reason that the temporary file still exists is because the [`unlink`] function is commented-out in the program above.  That's very important to be aware of in the context of this article, because that's the only function in this article that has a permanent backing storage.  It is up to the programmer to remove it.
+Note that the only reason that the temporary file still exists is because the [`unlink`] function is commented-out in the program above.  That's very important to be aware of in the context of this article, because [`mktemp`] is the only function in this article that has a permanent backing storage.  It is up to the programmer to remove it.
 
 > Of course, [`mkstemp`] is the underlying syscall of the [`mktemp`] command-line tool.
 
@@ -555,7 +577,7 @@ This is not a thorough detailing of the [`memfd_create`] system call and all of 
 [`memfd_create`]: https://man7.org/linux/man-pages/man2/memfd_create.2.html
 [system call]: /2022/08/18/on-system-calls/
 [`glibc`]: https://en.wikipedia.org/wiki/Glibc
-['malloc']: https://www.man7.org/linux/man-pages/man3/malloc.3.html
+[`malloc`]: https://www.man7.org/linux/man-pages/man3/malloc.3.html
 [file descriptor]: https://en.wikipedia.org/wiki/File_descriptor
 [fork-exec]: https://en.wikipedia.org/wiki/Fork%E2%80%93exec
 [`tmpfs`]: https://en.wikipedia.org/wiki/Tmpfs
@@ -569,9 +591,13 @@ This is not a thorough detailing of the [`memfd_create`] system call and all of 
 [time-of-check to time-of-use]: https://en.wikipedia.org/wiki/Time-of-check_to_time-of-use
 [`SIGBUS`]: https://en.wikipedia.org/wiki/Bus_error
 [`fcntl`]: https://man7.org/linux/man-pages/man2/fcntl.2.html
+[`link`]: https://www.man7.org/linux/man-pages/man2/link.2.html
+[`linkat`]: https://www.man7.org/linux/man-pages/man2/link.2.html
 [`unlink`]: https://www.man7.org/linux/man-pages/man2/unlink.2.html
 [`elfexec`]: https://github.com/abbat/elfexec
 [the project's `README`]: https://github.com/abbat/elfexec#examples
 [`mkstemp`]: https://www.man7.org/linux/man-pages/man3/mkstemp.3.html
 [`mktemp`]: https://www.man7.org/linux/man-pages/man1/mktemp.1.html
+[`write`]: https://www.man7.org/linux/man-pages/man2/write.2.html
+[`sleep`]: https://www.man7.org/linux/man-pages/man3/sleep.3.html
 
